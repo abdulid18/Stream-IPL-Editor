@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>Stream IPL Editor</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#1b1e24;color:#e8e8e8;font:13px sans-serif;height:100dvh;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+header{padding:12px 12px 8px;font-size:18px;font-weight:bold;background:#10131a;display:flex;justify-content:space-between;gap:8px}
+#name{font-size:11px;font-weight:normal;color:#9ab;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.r{display:flex;gap:6px;padding:5px 8px;background:#262a33;align-items:center}
+button,input,.f{background:#323844;color:#eee;border:1px solid #4a5261;border-radius:5px;padding:7px 10px;font:13px sans-serif;white-space:nowrap}
+input{flex:1;min-width:0}#count{color:#9ab;font-size:11px;min-width:44px;text-align:center}
+textarea{flex:1;min-height:0;width:100%;resize:none;border:0;outline:0;padding:8px;background:#0f1217;color:#e8e8e8;font:13px/18px monospace;white-space:pre;overflow:auto}
+textarea::selection{background:#d98a00;color:#000}
+footer{padding:5px 10px;font-size:11px;background:#10131a;color:#9ab}
+</style></head><body>
+<header><span style="white-space:nowrap">Stream IPL Editor</span><span id="name">belum ada file</span></header>
+<div class="r"><label class="f">Buka<input id="open" type="file" hidden></label><button id="save">Simpan</button><button id="txt">Ekspor teks</button><button id="undo">Undo</button><button id="redo">Redo</button></div>
+<div class="r"><input id="find" placeholder="Cari teks..."><span id="count"></span><button id="prev">&#9650;</button><button id="next">&#9660;</button></div>
+<div class="r"><input id="with" placeholder="Ganti dengan..."><button id="one">Ganti</button><button id="allr">Semua</button></div>
+<textarea id="t" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Buka file stream .ipl biner (bnry)"></textarea>
+<footer id="info">Format inst: id, model, interior, x, y, z, rx, ry, rz, rw, lod</footer>
+<script id="core">
+const num=v=>{if(!isFinite(v))return String(v);for(let p=1;p<=9;p++){const s=Number(v.toPrecision(p));if(Math.fround(s)===v)return Object.is(v,-0)?'-0':String(s)}return String(v)};
+function decode(buf){
+ const d=new DataView(buf),n=buf.byteLength;
+ if(n<76||d.getUint32(0,true)!==0x79726e62)throw Error('Bukan IPL biner (header "bnry" tidak ada)');
+ const I=o=>d.getInt32(o,true),F=o=>num(d.getFloat32(o,true));
+ const ni=I(4),nc=I(20),oi=I(28),oc=I(60);
+ if([8,12,16,24].some(o=>I(o)))throw Error('File punya bagian selain inst dan cars yang belum didukung');
+ const chk=(c,o,s)=>{if(c<0||(c&&(o<76||o+c*s>n)))throw Error('File IPL rusak atau terpotong')};chk(ni,oi,40);chk(nc,oc,48);
+ const L=['inst'];for(let i=0;i<ni;i++){const o=oi+i*40;L.push([I(o+28),'dummy',I(o+32),...[0,4,8,12,16,20,24].map(k=>F(o+k)),I(o+36)].join(', '))}
+ L.push('end','cars');for(let i=0;i<nc;i++){const o=oc+i*48;L.push([...[0,4,8,12].map(k=>F(o+k)),...[16,20,24,28,32,36,40,44].map(k=>I(o+k))].join(', '))}
+ L.push('end');return L.join('\n')+'\n';
+}
+function encode(text,orig){
+ const inst=[],cars=[];let sec=null;
+ text.split('\n').forEach((raw,k)=>{const s=raw.trim(),bad=m=>{const e=Error(`Baris ${k+1}: ${m}`);e.line=k;throw e};
+  if(!s||s[0]=='#')return;const w=s.toLowerCase();
+  if(w=='inst'||w=='cars'){if(sec)bad('bagian sebelumnya belum ditutup "end"');sec=w;return}
+  if(w=='end'){if(!sec)bad('"end" tanpa pembuka');sec=null;return}
+  if(!sec)bad('data di luar bagian inst/cars');
+  const p=s.split(',').map(x=>x.trim()),need=sec=='inst'?11:12;if(p.length!=need)bad(`harus ${need} kolom, ada ${p.length}`);
+  const F=i=>{const v=Number(p[i]);if(p[i]===''||(!isFinite(v)&&p[i]!='NaN')||(isFinite(v)&&!isFinite(Math.fround(v))))bad(`kolom ${i+1} bukan angka`);return['f',v]};
+  const I=i=>{const v=Number(p[i]);if(!/^-?\d+$/.test(p[i])||v<-2147483648||v>2147483647)bad(`kolom ${i+1} harus bilangan bulat`);return['i',v]};
+  if(sec=='inst')inst.push([F(3),F(4),F(5),F(6),F(7),F(8),F(9),I(0),I(2),I(10)]);else cars.push([F(0),F(1),F(2),F(3),...[4,5,6,7,8,9,10,11].map(I)]);
+ });
+ if(sec)throw Error('Bagian "'+sec+'" belum ditutup "end"');
+ const o=orig?new DataView(orig):null,same=o&&o.getInt32(4,true)==inst.length&&o.getInt32(20,true)==cars.length;
+ let oi=76,oc=76+inst.length*40,out;
+ if(same){out=new Uint8Array(orig.slice(0));if(inst.length)oi=o.getInt32(28,true);if(cars.length)oc=o.getInt32(60,true)}
+ else{let len=oc+cars.length*48;if(orig&&orig.byteLength%2048==0)len=Math.ceil(len/2048)*2048;out=new Uint8Array(len);if(orig)out.set(new Uint8Array(orig,0,76));}
+ const d=new DataView(out.buffer);
+ if(!same){d.setUint32(0,0x79726e62,true);d.setInt32(4,inst.length,true);d.setInt32(20,cars.length,true);d.setInt32(28,oi,true);d.setInt32(60,oc,true)}
+ const put=(rows,base,size)=>rows.forEach((r,i)=>r.forEach(([t,v],j)=>{const at=base+i*size+j*4;if(t=='i')d.setInt32(at,v,true);else if(!(Number.isNaN(v)&&same))d.setFloat32(at,v,true)}));
+ put(inst,oi,40);put(cars,oc,48);return{data:out,inst:inst.length,cars:cars.length};
+}
+</script>
+<script>
+const $=i=>document.getElementById(i),t=$('t');let orig=null,file='stream.ipl',dirty=false,hit=-1;
+function gotoRange(a,b){const ro=t.readOnly;t.readOnly=true;t.focus({preventScroll:true});t.setSelectionRange(a,b);
+ const before=t.value.slice(0,a).split('\n'),c=document.createElement('canvas').getContext('2d');c.font='13px monospace';
+ t.scrollTop=Math.max(0,(before.length-1)*18-t.clientHeight/3);t.scrollLeft=Math.max(0,c.measureText(before.pop()).width-t.clientWidth/2);setTimeout(()=>t.readOnly=ro,100)}
+function matches(){const q=$('find').value.toLowerCase(),s=t.value.toLowerCase(),r=[];if(q)for(let i=s.indexOf(q);i>=0;i=s.indexOf(q,i+q.length))r.push(i);return r}
+function go(step){const m=matches();if(!m.length){hit=-1;$('count').textContent=$('find').value?'0':'';return}
+ hit=hit<0?(step>0?0:m.length-1):(hit+step+m.length)%m.length;$('count').textContent=`${hit+1}/${m.length}`;gotoRange(m[hit],m[hit]+$('find').value.length)}
+$('next').onclick=()=>go(1);$('prev').onclick=()=>go(-1);
+$('find').oninput=()=>{hit=-1;const n=matches().length;$('count').textContent=$('find').value?n:''};
+$('find').onkeydown=e=>{if(e.key=='Enter')go(1)};
+function insert(a,b,s){t.readOnly=false;t.focus({preventScroll:true});t.setSelectionRange(a,b);if(!document.execCommand(s?'insertText':'delete',false,s))t.setRangeText(s);dirty=true}
+$('one').onclick=()=>{const q=$('find').value;if(!q)return;if(t.value.slice(t.selectionStart,t.selectionEnd).toLowerCase()!=q.toLowerCase())return go(1);insert(t.selectionStart,t.selectionEnd,$('with').value);hit=-1;go(1)};
+$('allr').onclick=()=>{const q=$('find').value,m=matches();if(!m.length)return alert('Teks tidak ditemukan');if(!confirm(`Ganti ${m.length} kecocokan?`))return;
+ let out='',p=0;for(const i of m){out+=t.value.slice(p,i)+$('with').value;p=i+q.length}insert(0,t.value.length,out+t.value.slice(p));hit=-1;$('count').textContent='';alert(m.length+' diganti')};
+for(const c of ['undo','redo'])$(c).onclick=()=>{t.focus({preventScroll:true});document.execCommand(c)};
+t.oninput=()=>{dirty=true;hit=-1};
+$('open').onclick=e=>{if(dirty&&!confirm('Perubahan belum disimpan. Tetap buka file lain?'))e.preventDefault()};
+$('open').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const b=await f.arrayBuffer(),s=decode(b);orig=b;file=f.name;t.value=s;dirty=false;hit=-1;$('name').textContent=file;const r=encode(s,b);$('info').textContent=`inst ${r.inst}, cars ${r.cars} | inst: id, model, interior, x, y, z, rx, ry, rz, rw, lod`}catch(x){alert(x.message)}e.target.value=''};
+async function save(data,name){const C=window.Capacitor;
+ if(C&&C.isNativePlatform()){let s='';for(let i=0;i<data.length;i+=32768)s+=String.fromCharCode(...data.subarray(i,i+32768));
+  await C.Plugins.Filesystem.writeFile({path:'ABdul ID/Stream IPL Editor/'+name,data:btoa(s),directory:'DOCUMENTS',recursive:true});alert('Tersimpan di Documents/ABdul ID/Stream IPL Editor/'+name)}
+ else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data]));a.download=name;a.click()}}
+$('save').onclick=async()=>{if(!orig)return alert('Buka file dulu');try{const r=encode(t.value,orig);await save(r.data,file);dirty=false;$('info').textContent=`Disimpan biner: inst ${r.inst}, cars ${r.cars}`}catch(x){alert('Gagal menyimpan: '+x.message);if(x.line!==undefined){const a=t.value.split('\n').slice(0,x.line).join('\n').length+(x.line?1:0);gotoRange(a,a+t.value.split('\n')[x.line].length)}}};
+$('txt').onclick=()=>{if(!orig)return alert('Buka file dulu');save(new TextEncoder().encode(t.value),file.replace(/\.ipl$/i,'')+'_teks.txt').catch(x=>alert('Gagal: '+x.message))};
+</script></body></html>
